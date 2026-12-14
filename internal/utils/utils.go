@@ -1,8 +1,11 @@
 package utils
 
 import (
+	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Agmer17/nalarcrawl/nalarerrors"
 )
 
 func ParseDate(date string) (time.Time, error) {
@@ -26,4 +29,24 @@ func ParseDate(date string) (time.Time, error) {
 	}
 
 	return time.Parse("2 January 2006", date)
+}
+
+func HandleHttpStatusError(status int) error {
+	switch status {
+	case 403:
+		return nalarerrors.ErrAccessDenied
+
+	case 404:
+		return nalarerrors.ErrArticleNotFound
+
+	case 429:
+		return nalarerrors.ErrTooManyRequests
+
+	default:
+		return fmt.Errorf(
+			"%w: HTTP %d",
+			nalarerrors.ErrHTTPStatusNotOK,
+			status,
+		)
+	}
 }

@@ -17,5 +17,5 @@ type NewsSource interface {
 
 	GetByArticleURL(ctx context.Context, url string, c *colly.Collector) (Article, error)
 
-	Parse(html *colly.HTMLElement) Article
+	Parse(html *colly.HTMLElement) (Article, error)
 }

@@ -15,7 +15,7 @@ func main() {
 		panic(err)
 	}
 
-	data, err := crawler.GetOneByTopic(context.Background(), "papua")
+	data, err := crawler.GetOneByTopic(context.Background(), "asjkdbahsbdasdhavsdha")
 	if err != nil {
 		panic(err)
 	}

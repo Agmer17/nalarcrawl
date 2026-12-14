@@ -54,6 +54,8 @@ func (sc *Scrapper) GetOneByTopic(ctx context.Context, topic string) (map[string
 
 	result := make(map[string]source.Article)
 
+	sc.cfg.logger.Debug("the currrent topic is ", "topic", topic)
+
 	for _, v := range sc.cfg.sources {
 		sc.cfg.logger.Info("crawling on ", "name", v.Name())
 		rs, err := v.GetOneByTopic(ctx, topic, sc.collector)
