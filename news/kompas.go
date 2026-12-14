@@ -4,13 +4,16 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Agmer17/nalarcrawl/internal/utils"
 	"github.com/Agmer17/nalarcrawl/nalarerrors"
 	"github.com/Agmer17/nalarcrawl/source"
 	"github.com/PuerkitoBio/goquery"
 	"github.com/gocolly/colly/v2"
+	"golang.org/x/sync/errgroup"
 )
 
 type Kompas struct{}
@@ -33,8 +36,8 @@ func (k *Kompas) Host() string {
 
 func (k *Kompas) GetOneByTopic(
 	ctx context.Context,
-	query string,
 	c *colly.Collector,
+	query string,
 ) (source.Article, error) {
 
 	if err := ctx.Err(); err != nil {
@@ -66,7 +69,6 @@ func (k *Kompas) GetOneByTopic(
 
 		h.DOM.Find("button.btn-main").Each(func(_ int, s *goquery.Selection) {
 			if strings.ToLower(s.Text()) == "ubah kata kunci" {
-
 				scrapeErr = nalarerrors.ErrArticleNotFound
 			}
 
@@ -85,28 +87,11 @@ func (k *Kompas) GetOneByTopic(
 		)
 	})
 
-	sc.OnResponse(func(r *colly.Response) {
-		if r.StatusCode >= 400 {
-			statusErr = utils.HandleHttpStatusError(r.StatusCode)
-		}
-	})
-
 	sc.OnError(func(r *colly.Response, err error) {
-		scrapeErr = err
+		statusErr = utils.HandleHttpStatusError(r.StatusCode)
 	})
 
-	q := url.Values{}
-	q.Set("q", query)
-	q.Set("type", "article")
-
-	searchQuery := &url.URL{
-		Scheme:   "https",
-		Host:     "search.kompas.com",
-		Path:     "/search",
-		RawQuery: q.Encode(),
-	}
-
-	if err := sc.Visit(searchQuery.String()); err != nil {
+	if err := sc.Visit(buildSearchUrl(query, 1)); err != nil {
 		if statusErr != nil {
 			return source.Article{}, statusErr
 		}
@@ -143,31 +128,61 @@ func (k *Kompas) GetOneByTopic(
 		return source.Article{}, nalarerrors.ErrInvalidURL
 	}
 
-	// Handle relative article URLs.
-	if !articleURL.IsAbs() {
-		articleURL = searchQuery.ResolveReference(articleURL)
-	}
-
 	articleQuery := articleURL.Query()
 	articleQuery.Set("page", "all")
 	articleURL.RawQuery = articleQuery.Encode()
 
-	return k.GetByArticleURL(ctx, articleURL.String(), c)
+	return k.GetByArticleURL(ctx, c, articleURL.String())
 }
 
 func (k *Kompas) GetAllByTopic(
 	ctx context.Context,
+	c *colly.Collector,
 	query string,
 	page int,
-	c *colly.Collector,
 ) ([]source.Article, error) {
-	return nil, nil
-}
 
+	res, err := k.fetchKompasResult(ctx, c, query, page)
+	if err != nil {
+		return nil, err
+	}
+
+	var urls []string
+	for _, v := range res {
+		urls = append(urls, v.Links...)
+	}
+
+	articles := make([]source.Article, len(urls))
+
+	g, artCtx := errgroup.WithContext(ctx)
+	g.SetLimit(5) // lebih dari ini kena rate limit
+
+	for i, u := range urls {
+		g.Go(func() error {
+			if err := artCtx.Err(); err != nil {
+				return err
+			}
+
+			ar, err := k.GetByArticleURL(artCtx, c, u)
+			if err != nil {
+				return err
+			}
+
+			articles[i] = ar
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+
+	return articles, nil
+}
 func (k *Kompas) GetByArticleURL(
 	ctx context.Context,
-	articleURL string,
 	c *colly.Collector,
+	articleURL string,
 ) (source.Article, error) {
 
 	if err := ctx.Err(); err != nil {
@@ -192,7 +207,6 @@ func (k *Kompas) GetByArticleURL(
 		article   source.Article
 		parsed    bool
 		parseErr  error
-		scrapeErr error
 		statusErr error
 	)
 
@@ -205,14 +219,8 @@ func (k *Kompas) GetByArticleURL(
 		parsed = true
 	})
 
-	sc.OnResponse(func(r *colly.Response) {
-		if r.StatusCode >= 400 {
-			statusErr = utils.HandleHttpStatusError(r.StatusCode)
-		}
-	})
-
 	sc.OnError(func(r *colly.Response, err error) {
-		scrapeErr = err
+		statusErr = utils.HandleHttpStatusError(r.StatusCode)
 	})
 
 	if err := sc.Visit(articleURL); err != nil {
@@ -231,19 +239,12 @@ func (k *Kompas) GetByArticleURL(
 		return source.Article{}, statusErr
 	}
 
-	if scrapeErr != nil {
-		return source.Article{}, fmt.Errorf(
-			"%w: %w",
-			nalarerrors.ErrRequestFailed,
-			scrapeErr,
-		)
-	}
-
 	if !parsed {
 		return source.Article{}, nalarerrors.ErrArticleSelectorNotFound
 	}
 
 	if parseErr != nil {
+		fmt.Println(parseErr)
 		return source.Article{}, parseErr
 	}
 
@@ -253,9 +254,7 @@ func (k *Kompas) GetByArticleURL(
 	return article, nil
 }
 
-func (k *Kompas) Parse(
-	h *colly.HTMLElement,
-) (source.Article, error) {
+func (k *Kompas) Parse(h *colly.HTMLElement) (source.Article, error) {
 
 	var article source.Article
 
@@ -277,30 +276,14 @@ func (k *Kompas) Parse(
 	}
 
 	// Published date
-	if h.DOM.Find("div.read__time").Length() == 0 {
-		return article, nalarerrors.ErrArticleDateParseFailed
+	var date time.Time
+	rawDt := h.ChildText("div.read__time")
+	dtParts := strings.Split(rawDt, ",")
+	if len(dtParts) >= 2 {
+		upDate, _ := utils.ParseDate(strings.TrimSpace(dtParts[1]))
+		date = upDate
 	}
-
-	// Published date
-	rawDate := h.ChildText("div.read__time")
-	dateParts := strings.Split(rawDate, ",")
-
-	if len(dateParts) < 2 {
-		return article, nalarerrors.ErrArticleDateParseFailed
-	}
-
-	publishedAt, err := utils.ParseDate(
-		strings.TrimSpace(dateParts[1]),
-	)
-	if err != nil {
-		return article, fmt.Errorf(
-			"%w: %w",
-			nalarerrors.ErrArticleDateParseFailed,
-			err,
-		)
-	}
-
-	article.PublishedAt = &publishedAt
+	article.PublishedAt = &date
 
 	// Article content
 	if h.DOM.Find(".read__content > .clearfix").Length() == 0 {
@@ -345,4 +328,120 @@ func (k *Kompas) Parse(
 	article.Tags = []string{}
 
 	return article, nil
+}
+
+func buildSearchUrl(query string, page int) string {
+	q := url.Values{}
+	q.Set("q", query)
+	q.Set("type", "article")
+	q.Set("page", strconv.Itoa(page))
+
+	searchQuery := &url.URL{
+		Scheme:   "https",
+		Host:     "search.kompas.com",
+		Path:     "/search",
+		RawQuery: q.Encode(),
+	}
+
+	return searchQuery.String()
+
+}
+
+func (k *Kompas) fetchKompasResult(ctx context.Context, col *colly.Collector, query string, pageLimit int) ([]source.ArticleSearchPage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	sc := col.Clone()
+
+	var (
+		httpErr   error
+		scrapeErr error
+		lastPage  int
+		current   *source.ArticleSearchPage
+	)
+
+	sc.OnError(func(_ *colly.Response, err error) {
+		httpErr = err
+	})
+
+	sc.OnHTML("body", func(h *colly.HTMLElement) {
+		h.DOM.Find("button.btn-main").Each(func(_ int, s *goquery.Selection) {
+			if strings.ToLower(strings.TrimSpace(s.Text())) == "ubah kata kunci" {
+				current.IsEmpty = true
+			}
+		})
+	})
+
+	// ambil link artikel (sesuaikan selector-nya dengan HTML Kompas)
+	sc.OnHTML("div.articleItem", func(h *colly.HTMLElement) {
+		if href := h.Request.AbsoluteURL(h.ChildAttr("a.article-link", "href")); href != "" {
+			current.Links = append(current.Links, href)
+		}
+	})
+
+	sc.OnHTML(".paging__link--last", func(h *colly.HTMLElement) {
+		parsedUrl, err := url.Parse(h.Attr("href"))
+		if err != nil {
+			scrapeErr = nalarerrors.ErrInvalidURL
+			return
+		}
+
+		lastPage, err = strconv.Atoi(parsedUrl.Query().Get("page"))
+		if err != nil {
+			scrapeErr = nalarerrors.ErrInvalidURL
+		}
+	})
+
+	fetchPage := func(page int) (source.ArticleSearchPage, error) {
+		httpErr, scrapeErr = nil, nil
+
+		p := source.ArticleSearchPage{CurrentPage: page}
+		current = &p
+
+		if err := sc.Visit(buildSearchUrl(query, page)); err != nil {
+			return source.ArticleSearchPage{}, err
+		}
+		if httpErr != nil {
+			return source.ArticleSearchPage{}, httpErr
+		}
+		if scrapeErr != nil {
+			return source.ArticleSearchPage{}, scrapeErr
+		}
+
+		if len(p.Links) == 0 {
+			p.IsEmpty = true
+		}
+		return p, nil
+	}
+
+	first, err := fetchPage(1)
+	if err != nil {
+		return nil, err
+	}
+	if first.IsEmpty {
+		return nil, nalarerrors.ErrArticleNotFound
+	}
+
+	if lastPage == 0 {
+		lastPage = 1
+	}
+	total := min(lastPage, pageLimit)
+
+	result := make([]source.ArticleSearchPage, 0, total)
+	result = append(result, first)
+
+	for page := 2; page <= total; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		p, err := fetchPage(page)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, p)
+	}
+
+	return result, nil
 }

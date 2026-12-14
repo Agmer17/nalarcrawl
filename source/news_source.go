@@ -11,11 +11,11 @@ type NewsSource interface {
 	Domain() string
 	Host() string
 
-	GetOneByTopic(ctx context.Context, query string, c *colly.Collector) (Article, error)
+	GetOneByTopic(ctx context.Context, c *colly.Collector, query string) (Article, error)
 
-	GetAllByTopic(ctx context.Context, query string, page int, c *colly.Collector) ([]Article, error)
+	GetAllByTopic(ctx context.Context, c *colly.Collector, query string, page int) ([]Article, error)
 
-	GetByArticleURL(ctx context.Context, url string, c *colly.Collector) (Article, error)
+	GetByArticleURL(ctx context.Context, c *colly.Collector, url string) (Article, error)
 
 	Parse(html *colly.HTMLElement) (Article, error)
 }

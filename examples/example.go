@@ -2,9 +2,8 @@ package main
 
 import (
 	"context"
-	"fmt"
-
 	"encoding/json/v2"
+	"os"
 
 	"github.com/Agmer17/nalarcrawl"
 )
@@ -15,15 +14,18 @@ func main() {
 		panic(err)
 	}
 
-	data, err := crawler.GetOneByTopic(context.Background(), "asjkdbahsbdasdhavsdha")
+	data, err := crawler.GetAllByTopic(context.Background(), "prabowo", 2)
 	if err != nil {
 		panic(err)
 	}
 
-	jsonData, err := json.Marshal(data)
+	file, err := os.Create("result.json")
 	if err != nil {
 		panic(err)
 	}
+	defer file.Close()
 
-	fmt.Println(string(jsonData))
+	if err := json.MarshalWrite(file, data); err != nil {
+		panic(err)
+	}
 }

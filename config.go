@@ -19,7 +19,7 @@ type config struct {
 func defaultConfig() config {
 	return config{
 		userAgent:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0",
-		parallelism: 2,
+		parallelism: 10,
 		delay:       0,
 		logger:      newLogger(),
 		sources:     news.All(),
